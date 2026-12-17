@@ -184,6 +184,17 @@ class HierarchicalMEDSDataset(MEDSDataset):
                 collated_dpe_ids[i] = dpe_ids[i][-target_size:]
 
         out = {"id": [s["id"] for s in samples]}
+        # Every event is stored padded to the preprocessing max_event_length, but most events are far
+        # shorter. The event encoder masks pad tokens and mean-pools over real tokens only, so dropping the
+        # trailing token columns that are padding in every event of the batch leaves the model's outputs
+        # unchanged and saves most of the compute. Keep at least 2 columns: the model reads column 1 to tell
+        # padded events apart.
+        real_columns = collated_input_ids.ne(self.pad_token_id).flatten(0, 1).any(dim=0)
+        num_columns = max(int(real_columns.nonzero().max()) + 1 if real_columns.any() else 0, 2)
+        collated_input_ids = collated_input_ids[:, :, :num_columns]
+        collated_type_ids = collated_type_ids[:, :, :num_columns]
+        collated_dpe_ids = collated_dpe_ids[:, :, :num_columns]
+
         out["net_input"] = {
             "input_ids": collated_input_ids,
             "type_ids": collated_type_ids,
