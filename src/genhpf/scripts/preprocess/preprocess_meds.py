@@ -21,17 +21,21 @@ from transformers import AutoTokenizer
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
-pool_manager = multiprocessing.Manager()
-warned_codes = pool_manager.list()
+# Shared list of codes already warned about, created in main(). Creating the Manager at import started one
+# server process per spawned worker as well, and those kept the process alive after a worker raised.
+warned_codes = None
 
 
 def find_boundary_between(tuples_list, start, end):
+    """Token index range [start_index, end_index) covering the characters [start, end) of the event text, or
+    None when those characters were cut off by truncation to --max_event_length tokens."""
     starts = [s for s, e in tuples_list]
     ends = [e for s, e in tuples_list]
 
     start_index = bisect_left(starts, start)
     end_index = bisect_right(ends, end)
-    assert start_index < end_index
+    if start_index >= end_index:
+        return None
 
     return start_index, end_index
 
@@ -176,6 +180,10 @@ def main():
                     f"File exists: '{str(output_dir.resolve())}'. If you want to rebase the "
                     "directory automatically, please run the script with --rebase."
                 )
+
+    global warned_codes
+    pool_manager = multiprocessing.Manager()
+    warned_codes = pool_manager.list()
 
     label_col_name = args.cohort_label_name
 
@@ -542,11 +550,14 @@ def meds_to_remed(
         dpe_ids = np.zeros(input_ids.shape, dtype=int)
         for i, digit_offset in enumerate(digit_offsets):
             for start, end in digit_offset:
-                start_index, end_index = find_boundary_between(
+                bounds = find_boundary_between(
                     tokenized_events[i].offsets[: lengths_before_padding[i] - 1],
                     start,
                     end,
                 )
+                if bounds is None:  # the number is past the truncated end of the event
+                    continue
+                start_index, end_index = bounds
 
                 # define dpe ids for digits found
                 num_digits = end_index - start_index
@@ -582,11 +593,14 @@ def meds_to_remed(
             # fill with type ids for column values
             type_ids[i][1 : lengths_before_padding[i] - 1] = 3
             for start, end in col_name_offset:
-                start_index, end_index = find_boundary_between(
+                bounds = find_boundary_between(
                     tokenized_events[i].offsets[1 : lengths_before_padding[i] - 1],
                     start,
                     end,
                 )
+                if bounds is None:  # the column name is past the truncated end of the event
+                    continue
+                start_index, end_index = bounds
                 # the first offset is always (0, 0) for CLS token, so we adjust it
                 start_index += 1
                 end_index += 1
